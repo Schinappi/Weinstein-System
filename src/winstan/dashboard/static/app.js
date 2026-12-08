@@ -33,7 +33,7 @@ const { TextArea } = Input;
 const { Title, Paragraph, Text } = Typography;
 
 const TODAY = dayjs().format("YYYY-MM-DD");
-const APP_VERSION = "v2026.11.08.1";
+const APP_VERSION = "v2026.12.09.1";
 const PAGE_OVERVIEW = "overview";
 const PAGE_BACKTEST = "backtest";
 const PAGE_MONITOR = "monitor";
@@ -221,6 +221,42 @@ function filterItemsByShow3(items, show3) {
   return (items || []).filter((item) => !isPrefix3(item?.symbol));
 }
 
+// 分页时排名需要连续（第二页第一行应为 #21），而 antd 的 render 只给出本页
+// 内的 0 基下标。先在数据源上预置全局序号，渲染时优先读取。
+function assignGlobalRank(items) {
+  return (items || []).map((item, index) => ({ ...item, __rank: index + 1 }));
+}
+
+const PRICE_FILTER_MIN_YUAN = 10;
+
+function itemPrice(item) {
+  const raw = item?.close ?? item?.latest_close;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+// 股价筛选：开启时隐藏股价低于 10 元的个股；价格缺失的行保留，避免误伤。
+function filterItemsByPrice(items, hideCheap) {
+  if (!hideCheap) return items || [];
+  return (items || []).filter((item) => {
+    const price = itemPrice(item);
+    return price == null || price >= PRICE_FILTER_MIN_YUAN;
+  });
+}
+
+function renderPriceFilter(hideCheap, onToggle) {
+  return html`
+    <${Button}
+      size="small"
+      type=${hideCheap ? "primary" : "default"}
+      onClick=${() => onToggle(!hideCheap)}
+      title=${hideCheap ? "当前已隐藏股价低于 10 元的个股，点击恢复显示" : "点击隐藏股价低于 10 元的个股"}
+    >
+      ${hideCheap ? "隐藏<10元" : "显示<10元"}
+    </${Button}>
+  `;
+}
+
 function renderShow3Filter(show3, onToggle) {
   return html`
     <${Button}
@@ -313,7 +349,7 @@ function buildLowBaseColumns({ includeRank = true } = {}) {
         title: "排名",
         key: "rank",
         width: 84,
-        render: (_, __, index) => html`<span className="rank-chip">#${index + 1}</span>`,
+        render: (_, row, index) => html`<span className="rank-chip">#${Number(row.__rank) || index + 1}</span>`,
       }]
     : [];
   return [
@@ -1385,6 +1421,7 @@ function DemandSupportPage({
 }) {
   const items = data?.items || [];
   const [show3, setShow3] = useState(true);
+  const [hideCheap, setHideCheap] = useState(true);
   const metrics = useMemo(() => {
     const avgScore = items.length
       ? items.reduce((sum, item) => sum + Number(item.demand_support_score || 0), 0) / items.length
@@ -1411,7 +1448,7 @@ function DemandSupportPage({
       title: "排名",
       key: "rank",
       width: 84,
-      render: (_, __, index) => html`<span className="rank-chip">#${index + 1}</span>`,
+      render: (_, row, index) => html`<span className="rank-chip">#${Number(row.__rank) || index + 1}</span>`,
     },
     {
       title: "股票",
@@ -1636,6 +1673,7 @@ function DemandSupportPage({
               <div className="toolbar-copy">${statusText || "展示箱底支撑与完整 Swing 候选。"}</div>
             </div>
             <div className="toolbar-actions">
+              ${renderPriceFilter(hideCheap, setHideCheap)}
               ${renderShow3Filter(show3, setShow3)}
               <${Tag} color=${loading ? "processing" : "success"}>${loading ? "加载中" : "已就绪"}<//>
               <${Tag} color="default">点击行查看个股详情<//>
@@ -1644,7 +1682,7 @@ function DemandSupportPage({
           <${Table}
             className="backtest-table"
             columns=${columns}
-            dataSource=${filterItemsByShow3(items, show3)}
+            dataSource=${assignGlobalRank(filterItemsByPrice(filterItemsByShow3(items, show3), hideCheap))}
             rowKey=${(row) => row.symbol}
             rowClassName=${(record) => demandRowClassName(record, viewedMap)}
             pagination=${{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
@@ -1675,6 +1713,7 @@ function LowBaseSupportPage({
 }) {
   const items = data?.items || [];
   const [show3, setShow3] = useState(true);
+  const [hideCheap, setHideCheap] = useState(true);
   const progressTotal = Number(progress?.total || 0);
   const progressProcessed = Number(progress?.processed || 0);
   const progressPercent = progressTotal > 0
@@ -1789,6 +1828,7 @@ function LowBaseSupportPage({
               <div className="toolbar-copy">${statusText || LOW_BASE_SCAN_RULE_LABEL}</div>
             </div>
             <div className="toolbar-actions">
+              ${renderPriceFilter(hideCheap, setHideCheap)}
               ${renderShow3Filter(show3, setShow3)}
               <${Tag} color=${loading ? "processing" : "success"}>${loading ? "筛选中" : "已就绪"}<//>
               <${Tag} color="default">点击行查看个股详情<//>
@@ -1797,7 +1837,7 @@ function LowBaseSupportPage({
           <${Table}
             className="backtest-table"
             columns=${columns}
-            dataSource=${filterItemsByShow3(items, show3)}
+            dataSource=${assignGlobalRank(filterItemsByPrice(filterItemsByShow3(items, show3), hideCheap))}
             rowKey=${(row) => row.symbol}
             rowClassName=${(record) => lowBaseRowClassName(record, viewedMap)}
             pagination=${{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
@@ -2225,16 +2265,18 @@ function BacktestPage({
   const isScanMode = data?.mode === "scan";
   const [symbolFilter, setSymbolFilter] = useState("");
   const [show3, setShow3] = useState(true);
+  const [hideCheap, setHideCheap] = useState(true);
   const normalizedFilter = symbolFilter.trim().toUpperCase();
   const filteredItems = useMemo(() => {
-    const base = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const visible = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const base = filterItemsByPrice(visible, hideCheap);
     if (!normalizedFilter) return base;
     return base.filter((item) => {
       const symbol = String(item.symbol || "").toUpperCase();
       const name = String(item.name || "").toUpperCase();
       return symbol.includes(normalizedFilter) || name.includes(normalizedFilter);
     });
-  }, [items, normalizedFilter, show3]);
+  }, [items, normalizedFilter, show3, hideCheap]);
 
   useEffect(() => {
     setSymbolFilter("");
@@ -2433,6 +2475,7 @@ function BacktestPage({
               ${(normalizedFilter || !show3) ? `当前筛选后 ${filteredItems.length} 条结果` : `当前共 ${items.length} 条结果`}
             </div>
             <div className="toolbar-actions" style=${{ minWidth: "min(100%, 360px)" }}>
+              ${renderPriceFilter(hideCheap, setHideCheap)}
               ${renderShow3Filter(show3, setShow3)}
               <${Input}
                 allowClear=${true}
@@ -2492,16 +2535,18 @@ function CrashReboundResultPage({
   const isScanMode = data?.mode === "scan";
   const [symbolFilter, setSymbolFilter] = useState("");
   const [show3, setShow3] = useState(true);
+  const [hideCheap, setHideCheap] = useState(true);
   const normalizedFilter = symbolFilter.trim().toUpperCase();
   const filteredItems = useMemo(() => {
-    const base = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const visible = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const base = filterItemsByPrice(visible, hideCheap);
     if (!normalizedFilter) return base;
     return base.filter((item) => {
       const symbol = String(item.symbol || "").toUpperCase();
       const name = String(item.name || "").toUpperCase();
       return symbol.includes(normalizedFilter) || name.includes(normalizedFilter);
     });
-  }, [items, normalizedFilter, show3]);
+  }, [items, normalizedFilter, show3, hideCheap]);
 
   useEffect(() => {
     setSymbolFilter("");
@@ -2749,6 +2794,7 @@ function CrashReboundResultPage({
               ${(normalizedFilter || !show3) ? `当前筛选后 ${filteredItems.length} 条结果` : `当前共 ${items.length} 条结果`}
             </div>
             <div className="toolbar-actions" style=${{ minWidth: "min(100%, 360px)" }}>
+              ${renderPriceFilter(hideCheap, setHideCheap)}
               ${renderShow3Filter(show3, setShow3)}
               <${Input}
                 allowClear=${true}
@@ -2807,16 +2853,18 @@ function BoxBacktestPage({
   const isScanMode = data?.mode === "scan";
   const [symbolFilter, setSymbolFilter] = useState("");
   const [show3, setShow3] = useState(true);
+  const [hideCheap, setHideCheap] = useState(true);
   const normalizedFilter = symbolFilter.trim().toUpperCase();
   const filteredItems = useMemo(() => {
-    const base = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const visible = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const base = filterItemsByPrice(visible, hideCheap);
     if (!normalizedFilter) return base;
     return base.filter((item) => {
       const symbol = String(item.symbol || "").toUpperCase();
       const name = String(item.name || "").toUpperCase();
       return symbol.includes(normalizedFilter) || name.includes(normalizedFilter);
     });
-  }, [items, normalizedFilter, show3]);
+  }, [items, normalizedFilter, show3, hideCheap]);
 
   useEffect(() => {
     setSymbolFilter("");
@@ -3076,6 +3124,7 @@ function BoxBacktestPage({
               ${(normalizedFilter || !show3) ? `当前筛选后 ${filteredItems.length} 条结果` : `当前共 ${items.length} 条结果`}
             </div>
             <div className="toolbar-actions" style=${{ minWidth: "min(100%, 360px)" }}>
+              ${renderPriceFilter(hideCheap, setHideCheap)}
               ${renderShow3Filter(show3, setShow3)}
               <${Input}
                 allowClear=${true}
@@ -3126,16 +3175,18 @@ function LowBaseBacktestPage({
   const isScanMode = data?.mode === "scan";
   const [symbolFilter, setSymbolFilter] = useState("");
   const [show3, setShow3] = useState(true);
+  const [hideCheap, setHideCheap] = useState(true);
   const normalizedFilter = symbolFilter.trim().toUpperCase();
   const filteredItems = useMemo(() => {
-    const base = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const visible = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const base = filterItemsByPrice(visible, hideCheap);
     if (!normalizedFilter) return base;
     return base.filter((item) => {
       const symbol = String(item.symbol || "").toUpperCase();
       const name = String(item.name || "").toUpperCase();
       return symbol.includes(normalizedFilter) || name.includes(normalizedFilter);
     });
-  }, [items, normalizedFilter, show3]);
+  }, [items, normalizedFilter, show3, hideCheap]);
 
   useEffect(() => {
     setSymbolFilter("");
@@ -3243,6 +3294,7 @@ function LowBaseBacktestPage({
               ${(normalizedFilter || !show3) ? `当前筛选后 ${filteredItems.length} 条结果` : `当前共 ${items.length} 条结果`}
             </div>
             <div className="toolbar-actions" style=${{ minWidth: "min(100%, 360px)" }}>
+              ${renderPriceFilter(hideCheap, setHideCheap)}
               ${renderShow3Filter(show3, setShow3)}
               <${Input}
                 allowClear=${true}
@@ -3256,7 +3308,7 @@ function LowBaseBacktestPage({
           <${Table}
             className="backtest-table"
             columns=${columns}
-            dataSource=${filteredItems}
+            dataSource=${assignGlobalRank(filteredItems)}
             rowKey=${(row) => `${row.symbol}-${row.latest_date || ""}`}
             rowClassName=${(record) => record.is_new_hit ? "ranking-row-new-hit" : ""}
             pagination=${isScanMode ? { pageSize: 20, showSizeChanger: false, hideOnSinglePage: true } : false}

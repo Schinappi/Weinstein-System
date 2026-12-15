@@ -33,7 +33,7 @@ const { TextArea } = Input;
 const { Title, Paragraph, Text } = Typography;
 
 const TODAY = dayjs().format("YYYY-MM-DD");
-const APP_VERSION = "v2026.12.09.1";
+const APP_VERSION = "v2026.12.14.1";
 const PAGE_OVERVIEW = "overview";
 const PAGE_BACKTEST = "backtest";
 const PAGE_MONITOR = "monitor";
@@ -194,14 +194,15 @@ function copySymbolCode(symbol) {
   message.success(`已复制 ${code}`);
 }
 
-function renderSymbolCopyIcon(symbol) {
+function renderSymbolCopyIcon(symbol, onCopyViewed) {
   return html`
     <span
       className="symbol-copy"
-      title="复制代码"
+      title="复制代码并标记已读"
       onClick=${(event) => {
         event.stopPropagation();
         copySymbolCode(symbol);
+        if (typeof onCopyViewed === "function") onCopyViewed(symbol);
       }}
     >
       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -270,13 +271,13 @@ function renderShow3Filter(show3, onToggle) {
   `;
 }
 
-function renderStockCell(row) {
+function renderStockCell(row, onCopyViewed) {
   const isNewHit = Boolean(row?.is_new_hit);
   return html`
     <div className=${`symbol-cell${isNewHit ? " symbol-cell-new-hit" : ""}`}>
       <div className="symbol-headline">
         <div className="symbol-code">${row.symbol}</div>
-        ${renderSymbolCopyIcon(row.symbol)}
+        ${renderSymbolCopyIcon(row.symbol, onCopyViewed)}
         ${isNewHit ? html`<span className="new-hit-pill">新增</span>` : null}
       </div>
       <div className="symbol-name">${row.name || "--"}</div>
@@ -343,7 +344,7 @@ function lowBaseGradeTag(value) {
   return html`<${Tag} color=${colorMap[value] || "default"}>${value || "--"}<//>`;
 }
 
-function buildLowBaseColumns({ includeRank = true } = {}) {
+function buildLowBaseColumns({ includeRank = true, onCopyViewed = null } = {}) {
   const rankColumn = includeRank
     ? [{
         title: "排名",
@@ -359,7 +360,7 @@ function buildLowBaseColumns({ includeRank = true } = {}) {
       dataIndex: "symbol",
       key: "symbol",
       width: 170,
-      render: (_, row) => renderStockCell(row),
+      render: (_, row) => renderStockCell(row, onCopyViewed),
     },
     {
       title: "候选",
@@ -1418,6 +1419,7 @@ function DemandSupportPage({
   onRefresh,
   onOpenDetail,
   viewedMap,
+  markViewed,
 }) {
   const items = data?.items || [];
   const [show3, setShow3] = useState(true);
@@ -1455,7 +1457,7 @@ function DemandSupportPage({
       dataIndex: "symbol",
       key: "symbol",
       width: 170,
-      render: (_, row) => renderStockCell(row),
+      render: (_, row) => renderStockCell(row, markViewed),
     },
     {
       title: "支撑分",
@@ -1710,6 +1712,7 @@ function LowBaseSupportPage({
   onRefresh,
   onOpenDetail,
   viewedMap,
+  markViewed,
 }) {
   const items = data?.items || [];
   const [show3, setShow3] = useState(true);
@@ -1741,7 +1744,7 @@ function LowBaseSupportPage({
     ];
   }, [data, items]);
 
-  const columns = useMemo(() => buildLowBaseColumns({ includeRank: true }), []);
+  const columns = useMemo(() => buildLowBaseColumns({ includeRank: true, onCopyViewed: markViewed }), [markViewed]);
 
   return html`
     <div className="page-shell">
@@ -2848,6 +2851,7 @@ function BoxBacktestPage({
   manualModeText = "单股回测",
   emptyText = "输入参数后运行回测",
   viewedMap = null,
+  markViewed = null,
 }) {
   const items = data?.items || [];
   const isScanMode = data?.mode === "scan";
@@ -2876,7 +2880,7 @@ function BoxBacktestPage({
       dataIndex: "symbol",
       key: "symbol",
       width: 170,
-      render: (_, row) => renderStockCell(row),
+      render: (_, row) => renderStockCell(row, markViewed),
     },
     {
       title: "候选",
@@ -3886,6 +3890,7 @@ function AppContent() {
             onRefresh=${refreshDemandSupport}
             onOpenDetail=${openDemandDetail}
             viewedMap=${demandViewedMap}
+            markViewed=${markDemandViewed}
           />
         `
     : activePage === PAGE_DEMAND_BACKTEST
@@ -3900,6 +3905,7 @@ function AppContent() {
             onOpenDetail=${openDemandDetail}
             data=${demandBacktestData}
             viewedMap=${demandViewedMap}
+            markViewed=${markDemandViewed}
             pageKicker="Demand Backtest"
             pageTitle="Demand回踩回测页"
             pageCopy="按目标日期切片日线，回到当时重新识别Demand支撑区，评估支撑质量、历史反弹能力、当前距离和回踩缩量，用来验证某一天是否已经值得观察或挂单。"
@@ -3922,6 +3928,7 @@ function AppContent() {
             onRefresh=${refreshLowBaseSupport}
             onOpenDetail=${openLowBaseDetail}
             viewedMap=${lowBaseViewedMap}
+            markViewed=${markLowBaseViewed}
           />
         `
     : activePage === PAGE_LOW_BASE_BACKTEST

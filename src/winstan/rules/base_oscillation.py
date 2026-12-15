@@ -44,8 +44,6 @@ HISTORICAL_REBOUND_RAW_MAX = 25.0
 SUPPORT_QUALITY_WEIGHT = 45.0
 HISTORICAL_REBOUND_WEIGHT = 30.0
 CURRENT_DISTANCE_WEIGHT = 25.0
-MAJOR_SUPPORT_MAX_SUPPORT_QUANTILE = 0.35
-MAJOR_SUPPORT_FLOOR_BAND_PCT = 10.0
 FAR_SUPPORT_PENALTY_START_PCT = 10.0
 FAR_SUPPORT_PENALTY_PER_PCT = 1.6
 FAR_SUPPORT_PENALTY_MAX = 45.0
@@ -623,50 +621,22 @@ def _select_best_support_zone(evaluations: list[SupportZoneEvaluation]) -> Suppo
     strong = [evaluation for evaluation in pool if len(evaluation.touches) >= 2]
     candidates = strong or pool
 
-    major_pool = _major_support_pool(candidates)
-    # A nearby minor shelf must not hide a lower, repeatedly tested floor.
-    # Current distance remains part of the score, but it is not a selector gate.
-    pool = major_pool or candidates
-
-    def key(evaluation: SupportZoneEvaluation) -> tuple[float, float, float, float, float, float, float]:
+    # 选「当前价正贴近、结构最强、触底最多」的支撑带。把结构强度与贴近度
+    # （current_distance_score 0~25，越贴支撑越高）合并为首要排序项，让现价
+    # 所在的反复验证 shelf（而非更低的历史大底）胜出。
+    def key(evaluation: SupportZoneEvaluation) -> tuple[float, float, float, float, float, float]:
         avg_swing = evaluation.avg_swing or 0.0
         structural_strength = evaluation.support_quality_score + evaluation.historical_rebound_score
         return (
+            structural_strength + float(evaluation.current_distance_score),
             structural_strength,
-            float(evaluation.support_quality_score),
-            float(evaluation.historical_rebound_score),
             float(len(evaluation.touches)),
             float(evaluation.duration_bars),
             avg_swing,
             float(evaluation.current_distance_score),
         )
 
-    return max(pool, key=key)
-
-
-def _major_support_pool(evaluations: list[SupportZoneEvaluation]) -> list[SupportZoneEvaluation]:
-    if not evaluations:
-        return []
-
-    supports = np.array([evaluation.support for evaluation in evaluations], dtype=float)
-    supports = supports[np.isfinite(supports)]
-    if supports.size == 0:
-        return []
-
-    low_ceiling = float(np.quantile(supports, MAJOR_SUPPORT_MAX_SUPPORT_QUANTILE))
-    floor = float(np.min(supports))
-    floor_band = floor * (1.0 + MAJOR_SUPPORT_FLOOR_BAND_PCT / 100.0)
-    major_ceiling = min(low_ceiling, floor_band)
-    return [
-        evaluation
-        for evaluation in evaluations
-        if (
-            len(evaluation.touches) >= 2
-            and evaluation.support <= major_ceiling
-            and evaluation.support_quality_score >= 34.0
-            and evaluation.historical_rebound_score >= 18.0
-        )
-    ]
+    return max(candidates, key=key)
 
 
 def _build_support_touches(

@@ -33,7 +33,7 @@ const { TextArea } = Input;
 const { Title, Paragraph, Text } = Typography;
 
 const TODAY = dayjs().format("YYYY-MM-DD");
-const APP_VERSION = "v2026.12.14.1";
+const APP_VERSION = "v2026.12.25.1";
 const PAGE_OVERVIEW = "overview";
 const PAGE_BACKTEST = "backtest";
 const PAGE_MONITOR = "monitor";
@@ -44,10 +44,13 @@ const PAGE_LOW_BASE_BACKTEST = "low-base-backtest";
 const PAGE_CRASH_REBOUND = "crash-rebound";
 const PAGE_CRASH_REBOUND_BACKTEST = "crash-rebound-backtest";
 const PAGE_BOX_BACKTEST = "box-backtest";
+const PAGE_SHARP_DROP_REBOUND = "sharp-drop-rebound";
+const PAGE_SHARP_DROP_REBOUND_BACKTEST = "sharp-drop-rebound-backtest";
 const SCAN_RULE_LABEL = "通过生命周期/减速/成熟度门槛后，按结构分排序显示前100个";
 const BOX_SCAN_RULE_LABEL = "按日线Demand支撑质量 + 历史反弹 + 当前距离排序显示前100个";
 const LOW_BASE_SCAN_RULE_LABEL = "按完整低位吸筹评分排序显示前100个，并保留候选标记；量能仅展示不计分";
 const CRASH_REBOUND_RULE_LABEL = "按急涨幅度 + 急跌幅度 + 两段流畅度排序显示前100个";
+const SHARP_DROP_REBOUND_RULE_LABEL = "多次急跌同一支撑 + 强力反弹，按综合评分排序显示前100个";
 const DEMAND_VIEWED_STORAGE_KEY = "winstan-demand-viewed-v1";
 const LOW_BASE_VIEWED_STORAGE_KEY = "winstan-low-base-viewed-v1";
 const DEMAND_VIEWED_TTL_MS = 15 * 24 * 60 * 60 * 1000;
@@ -2831,6 +2834,323 @@ function CrashReboundResultPage({
   `;
 }
 
+function SharpDropReboundResultPage({
+  loading,
+  runningLabel,
+  statusText,
+  formState,
+  onChangeForm,
+  onRun,
+  onOpenDetail,
+  data,
+  pageKicker = "Sharp Drop Rebound",
+  pageTitle = "多次急跌反弹榜",
+  pageCopy = "识别多次急跌后在同一低位区域获得强力承接并快速反弹的股票。评分越高，说明支撑一致性、历史反弹力度和当前贴近度越强。",
+  parameterCopy = "留空代码执行全市场扫描；每行也支持 code + date 做单股历史回测。",
+  textareaPlaceholder = "000628.SZ 2026-12-15\n601595.SH 2026-12-15",
+  idleDescription = "点击运行，扫描多次急跌反弹形态。",
+  resultTitle = "多次急跌反弹结果",
+  scanModeText = "全市场多次急跌反弹扫描",
+  manualModeText = "单股多次急跌反弹回测",
+  emptyText = "运行后展示多次急跌反弹结果",
+  showParameters = true,
+}) {
+  const items = data?.items || [];
+  const isScanMode = data?.mode === "scan";
+  const [symbolFilter, setSymbolFilter] = useState("");
+  const [show3, setShow3] = useState(true);
+  const [hideCheap, setHideCheap] = useState(true);
+  const normalizedFilter = symbolFilter.trim().toUpperCase();
+  const filteredItems = useMemo(() => {
+    const visible = show3 ? items : items.filter((item) => !isPrefix3(item?.symbol));
+    const base = filterItemsByPrice(visible, hideCheap);
+    if (!normalizedFilter) return base;
+    return base.filter((item) => {
+      const symbol = String(item.symbol || "").toUpperCase();
+      const name = String(item.name || "").toUpperCase();
+      return symbol.includes(normalizedFilter) || name.includes(normalizedFilter);
+    });
+  }, [items, normalizedFilter, show3, hideCheap]);
+
+  useEffect(() => {
+    setSymbolFilter("");
+  }, [data?.target_date, data?.mode, items.length]);
+
+  const metrics = useMemo(() => {
+    const maxScore = items.length ? Math.max(...items.map((item) => Number(item.sharp_drop_rebound_score || 0))) : 0;
+    const avgTouch = items.length
+      ? items.reduce((sum, item) => sum + Number(item.sharp_drop_rebound_touch_count || 0), 0) / items.length
+      : 0;
+    const avgRebound = items.length
+      ? items.reduce((sum, item) => sum + Number(item.sharp_drop_rebound_avg_rebound_pct || 0), 0) / items.length
+      : 0;
+    const avgSuccess = items.length
+      ? items.reduce((sum, item) => sum + Number(item.sharp_drop_rebound_success_rate || 0), 0) / items.length
+      : 0;
+    return [
+      { label: "结果数量", value: formatInt(data?.count || items.length || 0), extra: isScanMode ? "全市场候选 Top 100" : "手动回测结果" },
+      { label: "最高分", value: formatNumber(maxScore, 1), extra: "支撑一致性 + 反弹力度 + 当前距离" },
+      { label: "平均触底", value: formatNumber(avgTouch, 1), extra: "共同支撑区独立急跌次数" },
+      { label: "平均反弹", value: `${formatPercent(avgRebound, 1)} / ${formatPercent(avgSuccess, 0)}`, extra: "平均反弹幅度 / 强反弹成功率" },
+    ];
+  }, [data, items, isScanMode]);
+
+  const columns = [
+    {
+      title: "股票",
+      dataIndex: "symbol",
+      key: "symbol",
+      width: 170,
+      render: (_, row) => renderStockCell(row),
+    },
+    {
+      title: "候选",
+      dataIndex: "sharp_drop_rebound_candidate",
+      key: "sharp_drop_rebound_candidate",
+      width: 90,
+      render: (value) => html`<${Tag} color=${value ? "green" : "default"}>${formatBoolean(value)}<//>`,
+    },
+    {
+      title: "总分",
+      dataIndex: "sharp_drop_rebound_score",
+      key: "sharp_drop_rebound_score",
+      width: 95,
+      render: (value) => html`<span className=${Number(value) >= 80 ? "positive-text" : ""}>${formatNumber(value, 1)}</span>`,
+    },
+    {
+      title: "等级",
+      dataIndex: "sharp_drop_rebound_grade",
+      key: "sharp_drop_rebound_grade",
+      width: 86,
+      render: (value) => {
+        const colorMap = { S: "gold", A: "green", B: "blue", C: "default" };
+        return html`<${Tag} color=${colorMap[value] || "default"}>${value || "--"}<//>`;
+      },
+    },
+    {
+      title: "支撑价",
+      dataIndex: "sharp_drop_rebound_support_price",
+      key: "sharp_drop_rebound_support_price",
+      width: 100,
+      render: (value) => value == null ? "--" : formatNumber(value, 2),
+    },
+    {
+      title: "触底次数",
+      dataIndex: "sharp_drop_rebound_touch_count",
+      key: "sharp_drop_rebound_touch_count",
+      width: 100,
+      render: (value) => formatInt(value),
+    },
+    {
+      title: "支撑一致性",
+      dataIndex: "sharp_drop_rebound_score_support",
+      key: "sharp_drop_rebound_score_support",
+      width: 110,
+      render: (value) => formatNumber(value, 1),
+    },
+    {
+      title: "反弹力度",
+      dataIndex: "sharp_drop_rebound_score_rebound",
+      key: "sharp_drop_rebound_score_rebound",
+      width: 100,
+      render: (value) => formatNumber(value, 1),
+    },
+    {
+      title: "当前距离",
+      dataIndex: "sharp_drop_rebound_score_distance",
+      key: "sharp_drop_rebound_score_distance",
+      width: 100,
+      render: (value) => formatNumber(value, 1),
+    },
+    {
+      title: "平均反弹",
+      dataIndex: "sharp_drop_rebound_avg_rebound_pct",
+      key: "sharp_drop_rebound_avg_rebound_pct",
+      width: 110,
+      render: (value) => formatPercent(value, 1),
+    },
+    {
+      title: "强反弹成功率",
+      dataIndex: "sharp_drop_rebound_success_rate",
+      key: "sharp_drop_rebound_success_rate",
+      width: 120,
+      render: (value) => formatPercent(value, 0),
+    },
+    {
+      title: "支撑区间",
+      key: "support_zone",
+      width: 200,
+      render: (_, row) => (row.sharp_drop_rebound_support_lower != null && row.sharp_drop_rebound_support_upper != null)
+        ? `${formatNumber(row.sharp_drop_rebound_support_lower, 2)} ~ ${formatNumber(row.sharp_drop_rebound_support_upper, 2)}`
+        : "--",
+    },
+    {
+      title: "支撑跨度",
+      key: "support_span",
+      width: 220,
+      render: (_, row) => row.sharp_drop_rebound_first_touch_date
+        ? `${row.sharp_drop_rebound_first_touch_date} → ${row.sharp_drop_rebound_last_touch_date || "--"} (${formatInt(row.sharp_drop_rebound_span_days)}天)`
+        : "--",
+    },
+    {
+      title: "距支撑",
+      dataIndex: "sharp_drop_rebound_current_distance_pct",
+      key: "sharp_drop_rebound_current_distance_pct",
+      width: 110,
+      render: (value) => formatPercent(value, 1),
+    },
+    {
+      title: "数据日",
+      dataIndex: "latest_date",
+      key: "latest_date",
+      width: 120,
+    },
+    {
+      title: "原因",
+      dataIndex: "sharp_drop_rebound_reason",
+      key: "sharp_drop_rebound_reason",
+      render: (value, row) => html`
+        <span className="reason-text" title=${value || row.error || ""}>${value || row.error || "--"}</span>
+      `,
+    },
+  ];
+
+  return html`
+    <div className="page-shell">
+      <${Card} className="hero-card">
+        <div className="toolbar-row">
+          <div>
+            <div className="hero-kicker">${pageKicker}</div>
+            <div className="hero-title" style=${{ fontSize: "34px", marginTop: 16 }}>${pageTitle}</div>
+            <div className="hero-copy">${pageCopy}</div>
+          </div>
+          ${showParameters
+            ? null
+            : html`
+                <div className="toolbar-actions">
+                  <${Button} type="primary" size="large" onClick=${onRun} loading=${loading}>${runningLabel}<//>
+                </div>
+              `}
+        </div>
+      <//>
+
+      <div className="page-grid">
+        <div className="cards-grid">
+          ${metrics.map(
+            (item) => html`
+              <${Card} className="metric-card" key=${item.label}>
+                <div className="metric-label">${item.label}</div>
+                <div className="metric-value">${item.value}</div>
+                <div className="metric-extra">${item.extra}</div>
+              <//>
+            `
+          )}
+        </div>
+
+        ${showParameters
+          ? html`
+              <${Card} className="panel-card">
+                <div className="toolbar-row" style=${{ marginBottom: 16 }}>
+                  <div>
+                    <h2 className="section-title">运行参数</h2>
+                    <div className="toolbar-copy">${parameterCopy}</div>
+                  </div>
+                </div>
+                <${Form} layout="vertical">
+                  <${Row} gutter=${16}>
+                    <${Col} xs=${24} lg=${16}>
+                      <${Form.Item} label="股票代码和目标日期">
+                        <${TextArea}
+                          rows=${6}
+                          value=${formState.symbols}
+                          onChange=${(event) => onChangeForm("symbols", event.target.value)}
+                          placeholder=${textareaPlaceholder}
+                        />
+                        <div className="text-area-hint" style=${{ marginTop: 8 }}>
+                          示例：每行一只股票。只输入代码时，会默认使用统一目标日期。
+                        </div>
+                      <//>
+                    <//>
+                    <${Col} xs=${24} lg=${8}>
+                      <${Form.Item} label="统一目标日期">
+                        <${DatePicker}
+                          style=${{ width: "100%" }}
+                          value=${formState.date ? dayjs(formState.date) : null}
+                          onChange=${(value) => onChangeForm("date", value ? value.format("YYYY-MM-DD") : "")}
+                        />
+                      <//>
+                      <${Space} direction="vertical" size="middle" style=${{ width: "100%" }}>
+                        <${Button} type="primary" size="large" onClick=${onRun} loading=${loading} block>
+                          ${runningLabel}
+                        <//>
+                        <${Alert}
+                          className="floating-alert"
+                          type=${loading ? "info" : "success"}
+                          showIcon=${true}
+                          message=${loading ? "任务执行中" : "任务等待运行"}
+                          description=${statusText || idleDescription}
+                        />
+                      <//>
+                    <//>
+                  <//>
+                <//>
+              <//>
+            `
+          : null}
+
+        <${Card} className="panel-card table-card">
+          <div className="toolbar-row" style=${{ marginBottom: 16 }}>
+            <div>
+              <h2 className="section-title">${resultTitle}</h2>
+              <div className="toolbar-copy">
+                ${statusText || "点击行可查看个股详情。"}
+              </div>
+            </div>
+            <div className="toolbar-actions">
+              <${Tag} color=${isScanMode ? "cyan" : "blue"}>${isScanMode ? scanModeText : manualModeText}<//>
+              <${Tag} color="default">目标日期 ${data?.target_date || formState.date || TODAY}<//>
+              ${isScanMode ? html`<${Tag} color="green">${SHARP_DROP_REBOUND_RULE_LABEL}<//>` : null}
+            </div>
+          </div>
+          <div className="toolbar-row" style=${{ marginBottom: 16, gap: 12 }}>
+            <div className="toolbar-copy">
+              ${(normalizedFilter || !show3 || hideCheap) ? `当前筛选后 ${filteredItems.length} 条结果` : `当前共 ${items.length} 条结果`}
+            </div>
+            <div className="toolbar-actions" style=${{ minWidth: "min(100%, 360px)" }}>
+              ${renderPriceFilter(hideCheap, setHideCheap)}
+              ${renderShow3Filter(show3, setShow3)}
+              <${Input}
+                allowClear=${true}
+                value=${symbolFilter}
+                onChange=${(event) => setSymbolFilter(event.target.value)}
+                placeholder="按股票代码或名称筛选结果"
+                size="large"
+              />
+            </div>
+          </div>
+          <${Table}
+            className="backtest-table"
+            columns=${columns}
+            dataSource=${assignGlobalRank(filteredItems)}
+            rowKey=${(row) => `${row.symbol}-${row.latest_date || ""}`}
+            rowClassName=${(record) => record.is_new_hit ? "ranking-row-new-hit" : ""}
+            pagination=${isScanMode ? { pageSize: 20, showSizeChanger: false, hideOnSinglePage: true } : false}
+            loading=${loading}
+            scroll=${{ x: 2400 }}
+            locale=${{
+              emptyText: html`<div className="empty-block">${normalizedFilter ? "没有匹配的股票结果" : emptyText}</div>`,
+            }}
+            onRow=${(record) => ({
+              onClick: () => onOpenDetail(record.symbol, filteredItems),
+              style: { cursor: "pointer" },
+            })}
+          />
+        <//>
+      </div>
+    </div>
+  `;
+}
+
 function BoxBacktestPage({
   loading,
   runningLabel,
@@ -3344,6 +3664,9 @@ function AppContent() {
   const [crashReboundLoading, setCrashReboundLoading] = useState(false);
   const [crashReboundStatus, setCrashReboundStatus] = useState("点击刷新开始扫描暴跌回弹榜。");
   const [crashReboundData, setCrashReboundData] = useState({ items: [], count: 0, target_date: TODAY });
+  const [sharpDropReboundLoading, setSharpDropReboundLoading] = useState(false);
+  const [sharpDropReboundStatus, setSharpDropReboundStatus] = useState("点击刷新开始扫描多次急跌反弹榜。");
+  const [sharpDropReboundData, setSharpDropReboundData] = useState({ items: [], count: 0, target_date: TODAY });
   const [monitorLoading, setMonitorLoading] = useState(false);
   const [monitorStatus, setMonitorStatus] = useState("请从个股详情中添加价格监控。");
   const [monitorData, setMonitorData] = useState({ items: [], count: 0 });
@@ -3362,6 +3685,9 @@ function AppContent() {
   const [crashReboundBacktestLoading, setCrashReboundBacktestLoading] = useState(false);
   const [crashReboundBacktestStatus, setCrashReboundBacktestStatus] = useState("输入股票代码和日期后点击运行暴跌回弹回测。");
   const [crashReboundBacktestData, setCrashReboundBacktestData] = useState({ items: [], target_date: TODAY });
+  const [sharpDropReboundBacktestLoading, setSharpDropReboundBacktestLoading] = useState(false);
+  const [sharpDropReboundBacktestStatus, setSharpDropReboundBacktestStatus] = useState("输入股票代码和日期后点击运行多次急跌反弹回测。");
+  const [sharpDropReboundBacktestData, setSharpDropReboundBacktestData] = useState({ items: [], target_date: TODAY });
   const [boxBacktestLoading, setBoxBacktestLoading] = useState(false);
   const [boxBacktestStatus, setBoxBacktestStatus] = useState("输入股票代码和日期后点击运行箱体回测。");
   const [boxBacktestData, setBoxBacktestData] = useState({ items: [], target_date: TODAY });
@@ -3370,6 +3696,7 @@ function AppContent() {
   const [lowBaseBacktestFormState, setLowBaseBacktestFormState] = useState({ symbols: "", date: TODAY });
   const [crashReboundBacktestFormState, setCrashReboundBacktestFormState] = useState({ symbols: "", date: TODAY });
   const [boxFormState, setBoxFormState] = useState({ symbols: "", date: TODAY });
+  const [sharpDropReboundBacktestFormState, setSharpDropReboundBacktestFormState] = useState({ symbols: "", date: TODAY });
   const [detailState, setDetailState] = useState({ open: false, symbol: "", symbols: [], viewScope: "" });
   const [demandViewedMap, setDemandViewedMap] = useState(() => readDemandViewedMap());
   const [lowBaseViewedMap, setLowBaseViewedMap] = useState(() => readLowBaseViewedMap());
@@ -3377,6 +3704,7 @@ function AppContent() {
   const demandBacktestPolling = usePollingBacktestJob();
   const lowBaseBacktestPolling = usePollingBacktestJob();
   const crashReboundPolling = usePollingBacktestJob();
+  const sharpDropReboundPolling = usePollingBacktestJob();
   const boxPolling = usePollingBacktestJob();
   const latestDetailListRef = useRef([]);
 
@@ -3527,6 +3855,10 @@ function AppContent() {
     setCrashReboundBacktestFormState((prev) => ({ ...prev, [key]: value }));
   };
 
+  const updateSharpDropReboundBacktestForm = (key, value) => {
+    setSharpDropReboundBacktestFormState((prev) => ({ ...prev, [key]: value }));
+  };
+
   const updateBoxBacktestForm = (key, value) => {
     setBoxFormState((prev) => ({ ...prev, [key]: value }));
   };
@@ -3547,6 +3879,10 @@ function AppContent() {
         ? { setLoading: setCrashReboundLoading, setStatus: setCrashReboundStatus, setData: setCrashReboundData }
       : target === "crashReboundBacktest"
         ? { setLoading: setCrashReboundBacktestLoading, setStatus: setCrashReboundBacktestStatus, setData: setCrashReboundBacktestData }
+      : target === "sharpDropRebound"
+        ? { setLoading: setSharpDropReboundLoading, setStatus: setSharpDropReboundStatus, setData: setSharpDropReboundData }
+      : target === "sharpDropReboundBacktest"
+        ? { setLoading: setSharpDropReboundBacktestLoading, setStatus: setSharpDropReboundBacktestStatus, setData: setSharpDropReboundBacktestData }
       : target === "boxBacktest"
         ? { setLoading: setBoxBacktestLoading, setStatus: setBoxBacktestStatus, setData: setBoxBacktestData }
         : { setLoading: setBacktestLoading, setStatus: setBacktestStatus, setData: setBacktestData };
@@ -3555,6 +3891,7 @@ function AppContent() {
     const isDemandBacktest = target === "demandBacktest";
     const isLowBaseBacktest = target === "lowBaseBacktest";
     const isCrashRebound = target === "crashRebound" || target === "crashReboundBacktest";
+    const isSharpDropRebound = target === "sharpDropRebound" || target === "sharpDropReboundBacktest";
     const isBoxBacktest = target === "boxBacktest";
 
     if (!date) {
@@ -3564,8 +3901,8 @@ function AppContent() {
 
     setLoading(true);
     setStatus(isScan
-      ? (isDemandBacktest ? "全市场Demand回踩扫描已启动，正在等待结果..." : isLowBaseBacktest ? "全市场低位吸筹扫描已启动，正在等待结果..." : isCrashRebound ? "全市场暴跌回弹扫描已启动，正在等待结果..." : isBoxBacktest ? "全市场箱体扫描已启动，正在等待结果..." : "全市场扫描已启动，正在等待结果...")
-      : (isDemandBacktest ? "正在计算Demand回测结果..." : isLowBaseBacktest ? "正在计算低位吸筹回测结果..." : isCrashRebound ? "正在计算暴跌回弹回测结果..." : isBoxBacktest ? "正在计算箱体回测结果..." : "正在计算回测结果..."));
+      ? (isDemandBacktest ? "全市场Demand回踩扫描已启动，正在等待结果..." : isLowBaseBacktest ? "全市场低位吸筹扫描已启动，正在等待结果..." : isCrashRebound ? "全市场暴跌回弹扫描已启动，正在等待结果..." : isSharpDropRebound ? "全市场多次急跌反弹扫描已启动，正在等待结果..." : isBoxBacktest ? "全市场箱体扫描已启动，正在等待结果..." : "全市场扫描已启动，正在等待结果...")
+      : (isDemandBacktest ? "正在计算Demand回测结果..." : isLowBaseBacktest ? "正在计算低位吸筹回测结果..." : isCrashRebound ? "正在计算暴跌回弹回测结果..." : isSharpDropRebound ? "正在计算多次急跌反弹回测结果..." : isBoxBacktest ? "正在计算箱体回测结果..." : "正在计算回测结果..."));
 
     try {
       const payload = await fetchJson(endpoint, {
@@ -3582,6 +3919,8 @@ function AppContent() {
             ? lowBaseBacktestPolling
           : target === "crashRebound" || target === "crashReboundBacktest"
             ? crashReboundPolling
+          : target === "sharpDropRebound" || target === "sharpDropReboundBacktest"
+            ? sharpDropReboundPolling
           : target === "boxBacktest" ? boxPolling : polling;
         poller.poll({
           jobId: payload.job_id,
@@ -3645,6 +3984,29 @@ function AppContent() {
     target: "crashRebound",
     endpoint: "/api/crash-rebound-backtest",
   });
+
+  const loadSharpDropRebound = (forceRefresh = false) => runBacktestRequest({
+    symbols: "",
+    date: TODAY,
+    reuseScan: true,
+    forceRefresh,
+    target: "sharpDropRebound",
+    endpoint: "/api/sharp-drop-rebound-backtest",
+  });
+
+  const loadSharpDropReboundCached = async () => {
+    setSharpDropReboundLoading(true);
+    try {
+      const payload = await fetchJson("/api/sharp-drop-rebound/ranking");
+      setSharpDropReboundData(payload);
+      setSharpDropReboundStatus(payload.message || buildStatusText(payload));
+    } catch (error) {
+      setSharpDropReboundStatus(error.message || "加载多次急跌反弹榜失败");
+      message.error(error.message || "加载多次急跌反弹榜失败");
+    } finally {
+      setSharpDropReboundLoading(false);
+    }
+  };
 
   const buildDemandSupportStatus = (payload) => {
     const newHitText = payload.comparison_date
@@ -3849,6 +4211,13 @@ function AppContent() {
     endpoint: "/api/box-backtest",
   });
 
+  const handleRunSharpDropReboundBacktest = () => runBacktestRequest({
+    symbols: sharpDropReboundBacktestFormState.symbols || "",
+    date: sharpDropReboundBacktestFormState.date || TODAY,
+    target: "sharpDropReboundBacktest",
+    endpoint: "/api/sharp-drop-rebound-backtest",
+  });
+
   useEffect(() => {
     loadDemandSupport();
     loadLowBaseSupport();
@@ -3858,6 +4227,9 @@ function AppContent() {
   useEffect(() => {
     if (activePage === PAGE_CRASH_REBOUND && !(crashReboundData.items || []).length) {
       loadCrashRebound(false);
+    }
+    if (activePage === PAGE_SHARP_DROP_REBOUND && !(sharpDropReboundData.items || []).length) {
+      loadSharpDropReboundCached();
     }
   }, [activePage]);
 
@@ -3869,6 +4241,8 @@ function AppContent() {
     { key: PAGE_LOW_BASE_BACKTEST, label: "低位吸筹回测" },
     { key: PAGE_CRASH_REBOUND, label: "暴跌回弹" },
     { key: PAGE_CRASH_REBOUND_BACKTEST, label: "暴跌回弹回测" },
+    { key: PAGE_SHARP_DROP_REBOUND, label: "多次急跌反弹" },
+    { key: PAGE_SHARP_DROP_REBOUND_BACKTEST, label: "多次急跌反弹回测" },
     { key: PAGE_BOX_BACKTEST, label: "箱体回测" },
     { key: PAGE_BACKTEST, label: "回测页" },
   ];
@@ -3986,6 +4360,50 @@ function AppContent() {
             scanModeText="全市场暴跌回弹扫描"
             manualModeText="单股暴跌回弹回测"
             emptyText="输入参数后运行暴跌回弹回测"
+          />
+        `
+    : activePage === PAGE_SHARP_DROP_REBOUND
+      ? html`
+          <${SharpDropReboundResultPage}
+            loading=${sharpDropReboundLoading}
+            runningLabel="刷新今日排行榜"
+            statusText=${sharpDropReboundStatus}
+            formState=${{ symbols: "", date: TODAY }}
+            onChangeForm=${() => {}}
+            onRun=${() => loadSharpDropRebound(true)}
+            onOpenDetail=${openDetail}
+            data=${sharpDropReboundData}
+            pageKicker="Sharp Drop Rebound"
+            pageTitle="多次急跌反弹榜"
+            pageCopy="识别多次急跌后在同一低位区域获得强力承接并快速反弹的股票，按支撑一致性、历史反弹力度和当前贴近度综合排序。页面打开时只展示已保存的最新排行榜，点击「刷新今日排行榜」才会重新扫描当日榜单。"
+            resultTitle="多次急跌反弹排行榜"
+            scanModeText="最新全市场扫描"
+            manualModeText="多次急跌反弹"
+            emptyText="点击「刷新今日排行榜」扫描多次急跌反弹候选"
+            showParameters=${false}
+          />
+        `
+    : activePage === PAGE_SHARP_DROP_REBOUND_BACKTEST
+      ? html`
+          <${SharpDropReboundResultPage}
+            loading=${sharpDropReboundBacktestLoading}
+            runningLabel=${!sharpDropReboundBacktestFormState.symbols.trim() ? "运行全市场多次急跌反弹扫描" : "运行多次急跌反弹回测"}
+            statusText=${sharpDropReboundBacktestStatus}
+            formState=${sharpDropReboundBacktestFormState}
+            onChangeForm=${updateSharpDropReboundBacktestForm}
+            onRun=${handleRunSharpDropReboundBacktest}
+            onOpenDetail=${openDetail}
+            data=${sharpDropReboundBacktestData}
+            pageKicker="Sharp Drop Rebound Backtest"
+            pageTitle="多次急跌反弹回测页"
+            pageCopy="按目标日期切片日线，回到当时重新识别“多次急跌同一支撑 + 强力反弹”的结构，用来验证某一天是否已经处于共同支撑区。"
+            parameterCopy="每行支持 code + date，也可以统一使用右侧日期输入框。留空代码即可执行全市场多次急跌反弹扫描。"
+            textareaPlaceholder=${"000628.SZ 2026-12-15\n601595.SH 2026-12-15"}
+            idleDescription="输入参数后点击运行多次急跌反弹回测。"
+            resultTitle="多次急跌反弹回测结果"
+            scanModeText="全市场多次急跌反弹扫描"
+            manualModeText="单股多次急跌反弹回测"
+            emptyText="输入参数后运行多次急跌反弹回测"
           />
         `
     : activePage === PAGE_MONITOR

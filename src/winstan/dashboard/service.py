@@ -62,6 +62,7 @@ OVERVIEW_SNAPSHOT_VERSION = 9
 BOX_BACKTEST_SNAPSHOT_VERSION = 8
 CRASH_REBOUND_SNAPSHOT_VERSION = 1
 LOW_BASE_BACKTEST_SNAPSHOT_VERSION = 4
+SHARP_DROP_REBOUND_SNAPSHOT_VERSION = 1
 DEMAND_SCREEN_EXCLUDED_SYMBOL_PREFIXES = ("920",)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -80,6 +81,7 @@ class DashboardService:
         self.box_backtest_store = OverviewStore(self.config.logs_dir / "box_backtest_rankings")
         self.crash_rebound_store = OverviewStore(self.config.logs_dir / "crash_rebound_rankings")
         self.low_base_backtest_store = OverviewStore(self.config.logs_dir / "low_base_backtest_rankings")
+        self.sharp_drop_rebound_store = OverviewStore(self.config.logs_dir / "sharp_drop_rebound_rankings")
         self._router: DataSourceRouter | None = None
         self._results: pd.DataFrame | None = None
         self._stage1: pd.DataFrame | None = None
@@ -760,6 +762,36 @@ class DashboardService:
             force_refresh=False,
         )
 
+    def get_sharp_drop_rebound_ranking_payload(self) -> dict[str, object]:
+        """只读取已保存的最新一次多次急跌反弹排行榜快照，不自动触发全市场扫描。"""
+        from winstan.dashboard.sharp_drop_rebound_handler import (
+            SDR_SCAN_RESULT_VERSION,
+            _fill_names,
+            _is_current_sdr_scan_result,
+        )
+        from winstan.rules.sharp_drop_rebound import sharp_drop_rebound_config_signature
+
+        latest_daily_date = self._latest_cached_daily_trade_date() or date.today().isoformat()
+        for snapshot_date in self.sharp_drop_rebound_store.list_dates():
+            persisted = self.load_sharp_drop_rebound_snapshot(snapshot_date)
+            if not persisted or not _is_current_sdr_scan_result(persisted):
+                continue
+            _fill_names(persisted.get("items", []), name_lookup=self._lookup_stock_name)
+            return persisted
+        return {
+            "items": [],
+            "count": 0,
+            "target_date": latest_daily_date,
+            "scanned": 0,
+            "mode": "scan",
+            "elapsed": 0,
+            "candidates_total": 0,
+            "error": "",
+            "message": "暂无已保存的多次急跌反弹排行榜，请点击「刷新今日排行榜」手动扫描。",
+            "sdr_scan_result_version": SDR_SCAN_RESULT_VERSION,
+            "sdr_config_signature": sharp_drop_rebound_config_signature(),
+        }
+
     def _latest_cached_daily_trade_date(self) -> str:
         dataset_dir = self.config.parquet_root / "daily_bars"
         files = [str(path).replace("\\", "/") for path in dataset_dir.glob("*.parquet")]
@@ -990,6 +1022,22 @@ class DashboardService:
             return
         self.crash_rebound_store.save(target_date, {**payload, "snapshot_version": CRASH_REBOUND_SNAPSHOT_VERSION})
 
+    def load_sharp_drop_rebound_snapshot(self, target_date: str) -> dict[str, object] | None:
+        payload = self.sharp_drop_rebound_store.load(target_date)
+        if not isinstance(payload, dict):
+            return None
+        if int(payload.get("snapshot_version") or 0) != SHARP_DROP_REBOUND_SNAPSHOT_VERSION:
+            return None
+        items = payload.get("items")
+        if not isinstance(items, list):
+            return None
+        return payload
+
+    def save_sharp_drop_rebound_snapshot(self, target_date: str, payload: dict[str, object]) -> None:
+        if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+            return
+        self.sharp_drop_rebound_store.save(target_date, {**payload, "snapshot_version": SHARP_DROP_REBOUND_SNAPSHOT_VERSION})
+
     def run_backtest_payload(
         self,
         symbols_str: str,
@@ -1077,6 +1125,28 @@ class DashboardService:
             snapshot_saver=self.save_crash_rebound_snapshot,
         )
         return self.annotate_crash_rebound_scan_payload(payload, target_date)
+
+    def run_sharp_drop_rebound_payload(
+        self,
+        symbols_str: str,
+        target_date: str,
+        reuse_scan: bool = False,
+        force_refresh: bool = False,
+    ) -> dict[str, object]:
+        from winstan.dashboard.sharp_drop_rebound_handler import run_sharp_drop_rebound_for_symbols
+
+        payload = run_sharp_drop_rebound_for_symbols(
+            self.parquet_store,
+            self.config,
+            symbols_str,
+            target_date,
+            reuse_scan=reuse_scan,
+            force_refresh=force_refresh,
+            name_lookup=self._lookup_stock_name,
+            snapshot_loader=self.load_sharp_drop_rebound_snapshot,
+            snapshot_saver=self.save_sharp_drop_rebound_snapshot,
+        )
+        return self.annotate_sharp_drop_rebound_scan_payload(payload, target_date)
 
     def annotate_backtest_scan_payload(
         self,
@@ -1170,6 +1240,29 @@ class DashboardService:
             self.save_crash_rebound_snapshot(target, payload)
         return payload
 
+    def annotate_sharp_drop_rebound_scan_payload(
+        self,
+        payload: dict[str, object],
+        fallback_target_date: str = "",
+    ) -> dict[str, object]:
+        if not isinstance(payload, dict) or payload.get("mode") != "scan":
+            return payload
+
+        target = _to_text(payload.get("target_date")) or _to_text(fallback_target_date)
+        comparison_date, previous_payload = self._previous_sharp_drop_rebound_snapshot(target)
+        previous_items = []
+        if isinstance(previous_payload, dict) and isinstance(previous_payload.get("items"), list):
+            previous_items = previous_payload["items"]
+        current_items = payload.get("items") if isinstance(payload.get("items"), list) else []
+        if not current_items:
+            return payload
+        new_hit_count = self._annotate_new_hits(current_items, previous_items)
+        payload["comparison_date"] = comparison_date
+        payload["new_hit_count"] = new_hit_count
+        if target:
+            self.save_sharp_drop_rebound_snapshot(target, payload)
+        return payload
+
     @staticmethod
     def _symbol_key(value: object) -> str:
         return _to_text(value).upper()
@@ -1215,6 +1308,12 @@ class DashboardService:
         for snapshot_date in self.crash_rebound_store.list_dates():
             if snapshot_date and snapshot_date < target_date:
                 return snapshot_date, self.load_crash_rebound_snapshot(snapshot_date)
+        return "", None
+
+    def _previous_sharp_drop_rebound_snapshot(self, target_date: str) -> tuple[str, dict[str, object] | None]:
+        for snapshot_date in self.sharp_drop_rebound_store.list_dates():
+            if snapshot_date and snapshot_date < target_date:
+                return snapshot_date, self.load_sharp_drop_rebound_snapshot(snapshot_date)
         return "", None
 
     def _previous_screening_snapshot_date(self) -> str:

@@ -83,6 +83,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(self.service.get_crash_rebound_ranking_payload())
             return
 
+        if path == "/api/sharp-drop-rebound/ranking":
+            self._send_json(self.service.get_sharp_drop_rebound_ranking_payload())
+            return
+
         if path == "/api/continuation/refresh-status":
             self._send_json(self.service.get_refresh_status())
             return
@@ -238,6 +242,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(self.service.annotate_crash_rebound_scan_payload(result, target_date))
                 return
             self._send_json(self.service.run_crash_rebound_payload(
+                symbols_str,
+                target_date,
+                reuse_scan=reuse_scan,
+                force_refresh=force_refresh,
+            ))
+            return
+
+        if path == "/api/sharp-drop-rebound-backtest":
+            symbols_str = str(payload.get("symbols", ""))
+            target_date = str(payload.get("date", ""))
+            reuse_scan = bool(payload.get("reuse_scan", False))
+            force_refresh = bool(payload.get("force_refresh", False))
+            from winstan.dashboard.sharp_drop_rebound_handler import get_sharp_drop_rebound_scan_status
+            job_id = parse_qs(parsed.query).get("job_id", [""])[0]
+            if job_id:
+                result = get_sharp_drop_rebound_scan_status(job_id)
+                self._send_json(self.service.annotate_sharp_drop_rebound_scan_payload(result, target_date))
+                return
+            self._send_json(self.service.run_sharp_drop_rebound_payload(
                 symbols_str,
                 target_date,
                 reuse_scan=reuse_scan,

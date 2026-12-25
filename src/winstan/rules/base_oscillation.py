@@ -159,6 +159,7 @@ def compute_base_oscillation_quality(
         return _default_result("no bottom cluster")
 
     merge_gap = DAILY_TOUCH_MERGE_GAP_BARS if source_label == "daily" else WEEKLY_TOUCH_MERGE_GAP_BARS
+    baseline_series = _precompute_volume_baseline(bars)
     evaluations = [
         evaluation
         for cluster in clusters
@@ -169,6 +170,7 @@ def compute_base_oscillation_quality(
                 window_start=window_start,
                 merge_gap=merge_gap,
                 source_label=source_label,
+                baseline_series=baseline_series,
             )
         )
         is not None
@@ -475,6 +477,7 @@ def _evaluate_support_zone(
     window_start: int,
     merge_gap: int,
     source_label: str,
+    baseline_series: pd.Series | None = None,
 ) -> SupportZoneEvaluation | None:
     support = float(np.median([item["price"] for item in cluster]))
     if support <= 0:
@@ -482,7 +485,9 @@ def _evaluate_support_zone(
 
     zone_lower = support * (1.0 - SUPPORT_TOLERANCE_PCT / 100.0)
     zone_upper = support * (1.0 + SUPPORT_TOLERANCE_PCT / 100.0)
-    raw_touches = _build_support_touches(bars, window_start, support, zone_lower, zone_upper, merge_gap)
+    raw_touches = _build_support_touches(
+        bars, window_start, support, zone_lower, zone_upper, merge_gap, baseline_series
+    )
     raw_touches = _filter_retest_touches(bars, raw_touches, support, source_label)
     touches = _merge_weak_retest_touches(bars, raw_touches)
     if not touches:
@@ -646,12 +651,12 @@ def _build_support_touches(
     zone_lower: float,
     zone_upper: float,
     merge_gap_bars: int,
+    baseline_series: pd.Series | None = None,
 ) -> list[SupportTouch]:
     touch_lower = support * (1.0 - MAX_TOUCH_PENETRATION_PCT / 100.0)
-    in_zone = weekly.iloc[window_start:][
-        (weekly.iloc[window_start:]["low"] >= touch_lower)
-        & (weekly.iloc[window_start:]["low"] <= zone_upper)
-    ]
+    window = weekly.iloc[window_start:]
+    low = window["low"]
+    in_zone = window[(low >= touch_lower) & (low <= zone_upper)]
     if in_zone.empty:
         return []
 
@@ -662,15 +667,20 @@ def _build_support_touches(
         if previous_idx is None or idx - previous_idx <= merge_gap_bars:
             current_group.append(idx)
         else:
-            touches.append(_touch_from_group(weekly, current_group, support))
+            touches.append(_touch_from_group(weekly, current_group, support, baseline_series))
             current_group = [idx]
         previous_idx = idx
     if current_group:
-        touches.append(_touch_from_group(weekly, current_group, support))
+        touches.append(_touch_from_group(weekly, current_group, support, baseline_series))
     return touches
 
 
-def _touch_from_group(weekly: pd.DataFrame, group: list[int], support: float) -> SupportTouch:
+def _touch_from_group(
+    weekly: pd.DataFrame,
+    group: list[int],
+    support: float,
+    baseline_series: pd.Series | None = None,
+) -> SupportTouch:
     lows = weekly.loc[group, "low"]
     idx = int(lows.idxmin())
     low = float(weekly.loc[idx, "low"])
@@ -680,7 +690,7 @@ def _touch_from_group(weekly: pd.DataFrame, group: list[int], support: float) ->
         date=weekly.loc[idx, "trade_date"],
         low=low,
         penetration_pct=penetration_pct,
-        volume_ratio=_touch_volume_ratio(weekly, idx),
+        volume_ratio=_touch_volume_ratio(weekly, idx, baseline_series),
     )
 
 
@@ -797,18 +807,41 @@ def _estimate_box_top(weekly: pd.DataFrame, peak_prices: list[float], support: f
     return top if top > support else None
 
 
-def _touch_volume_ratio(weekly: pd.DataFrame, idx: int) -> float | None:
+def _precompute_volume_baseline(bars: pd.DataFrame) -> pd.Series | None:
+    """Per-bar mean of up to VOLUME_LOOKBACK_WEEKS bars strictly before each bar.
+
+    Equivalent to ``bars.iloc[max(0, idx - N):idx]["volume"].dropna().mean()``
+    for every touch index ``idx``, computed once per stock instead of once per
+    touch. ``shift(1)`` makes position ``idx`` hold the mean of the bars before
+    ``idx``, matching ``_touch_volume_ratio``'s exclusive upper bound.
+    """
+    if "volume" not in bars.columns:
+        return None
+    volume = pd.to_numeric(bars["volume"], errors="coerce")
+    return volume.rolling(window=VOLUME_LOOKBACK_WEEKS, min_periods=1).mean().shift(1)
+
+
+def _touch_volume_ratio(
+    weekly: pd.DataFrame,
+    idx: int,
+    baseline_series: pd.Series | None = None,
+) -> float | None:
     if "volume" not in weekly.columns or idx <= 0:
         return None
-    start = max(0, idx - VOLUME_LOOKBACK_WEEKS)
-    baseline = weekly.iloc[start:idx]["volume"].dropna()
     current = weekly.iloc[idx].get("volume")
-    if baseline.empty or current is None or pd.isna(current):
+    if current is None or pd.isna(current):
         return None
-    baseline_mean = float(baseline.mean())
-    if baseline_mean <= 0:
+    if baseline_series is not None and idx < len(baseline_series):
+        baseline_mean = baseline_series.iloc[idx]
+    else:
+        start = max(0, idx - VOLUME_LOOKBACK_WEEKS)
+        baseline = weekly.iloc[start:idx]["volume"].dropna()
+        if baseline.empty:
+            return None
+        baseline_mean = float(baseline.mean())
+    if pd.isna(baseline_mean) or float(baseline_mean) <= 0:
         return None
-    return float(current) / baseline_mean
+    return float(current) / float(baseline_mean)
 
 
 def _volume_contraction_ratio(weekly: pd.DataFrame, touches: list[SupportTouch]) -> float | None:
